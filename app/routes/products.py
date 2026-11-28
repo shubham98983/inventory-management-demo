@@ -2,7 +2,7 @@ from flask import Blueprint, current_app, jsonify, request
 
 from app.repositories import product_repo
 from app.services import inventory_service, pricing_service
-from app.utils.decorators import login_required
+from app.utils.decorators import admin_required, login_required
 from app.utils.formatters import paginate_meta, parse_pagination
 from app.utils.validators import validate_product_payload
 
@@ -79,6 +79,7 @@ def update_product(product_id):
 
 
 @bp.delete("/<int:product_id>")
+@admin_required
 def delete_product(product_id):
     if not product_repo.delete_product(product_id):
         return jsonify({"error": "Product not found"}), 404

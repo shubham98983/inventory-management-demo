@@ -8,9 +8,28 @@ def create_sale(user_id, items):
     if not items:
         raise ValueError("A sale needs at least one item")
 
+    merged_items = {}
+    for item in items:
+        product_id = item["product_id"]
+        discount = item.get("discount_percent")
+        if product_id not in merged_items:
+            merged_items[product_id] = {
+                "product_id": product_id,
+                "quantity": item["quantity"],
+                "discount_percent": discount,
+            }
+            continue
+
+        merged = merged_items[product_id]
+        if discount is not None:
+            if merged["discount_percent"] is not None and merged["discount_percent"] != discount:
+                raise ValueError(f"Conflicting discounts for product {product_id}")
+            merged["discount_percent"] = discount
+        merged["quantity"] += item["quantity"]
+
     subtotal = 0.0
     line_items = []
-    for item in items:
+    for item in merged_items.values():
         product = product_repo.get_product(item["product_id"])
         if product is None:
             raise LookupError(f"Product {item['product_id']} not found")
