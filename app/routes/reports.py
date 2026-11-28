@@ -1,4 +1,4 @@
-from flask import Blueprint, Response, jsonify, request
+from flask import Blueprint, Response, current_app, jsonify, request
 
 from app.repositories import product_repo, sale_repo
 from app.services import report_service
@@ -64,6 +64,9 @@ def create_backup():
     filename = data.get("filename", "inventory-backup.db")
     try:
         path = backup.create_backup(filename)
-    except Exception as error:
-        return jsonify({"error": str(error)}), 500
+    except backup.InvalidBackupFilename:
+        return jsonify({"error": "Invalid backup filename"}), 400
+    except Exception:
+        current_app.logger.exception("Database backup failed")
+        return jsonify({"error": "Backup failed"}), 500
     return jsonify({"backup": path})
