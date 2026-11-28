@@ -1,3 +1,7 @@
+from app.repositories import product_repo
+from app.services import auth_service
+
+
 PRODUCT = {"sku": "ABC-100", "name": "Desk Lamp", "price": 25.5, "cost": 10, "quantity": 30}
 
 
@@ -54,3 +58,23 @@ def test_delete_product(client, auth_headers):
     response = client.delete(f"/api/products/{product_id}", headers=auth_headers)
     assert response.status_code == 200
     assert client.get(f"/api/products/{product_id}", headers=auth_headers).status_code == 404
+
+
+def test_delete_product_requires_authentication(client, make_product):
+    product = make_product()
+    response = client.delete(f"/api/products/{product.id}")
+    assert response.status_code == 401
+    assert product_repo.get_product(product.id) is not None
+
+
+def test_delete_product_forbids_staff(client, make_product):
+    product = make_product()
+    staff = auth_service.register_user("staff", "staff@example.com", "password123")
+    headers = {"Authorization": f"Bearer {auth_service.generate_token(staff)}"}
+    response = client.delete(f"/api/products/{product.id}", headers=headers)
+    assert response.status_code == 403
+    assert product_repo.get_product(product.id) is not None
+
+
+def test_admin_delete_unknown_product_returns_404(client, auth_headers):
+    assert client.delete("/api/products/404", headers=auth_headers).status_code == 404

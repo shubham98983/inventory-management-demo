@@ -11,12 +11,13 @@ bp = Blueprint("auth", __name__, url_prefix="/api/auth")
 @bp.post("/register")
 def register():
     data = request.get_json(silent=True) or {}
+    data.pop("role", None)
     errors = validate_registration(data)
     if errors:
         return jsonify({"errors": errors}), 400
     try:
         user = auth_service.register_user(
-            data["username"], data["email"], data["password"], data.get("role", "staff")
+            data["username"], data["email"], data["password"], role="staff"
         )
     except ValueError as error:
         return jsonify({"error": str(error)}), 409

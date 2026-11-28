@@ -1,3 +1,8 @@
+import pytest
+
+from app.repositories import user_repo
+
+
 def test_register_and_login(client):
     response = client.post(
         "/api/auth/register",
@@ -35,3 +40,24 @@ def test_me_returns_current_user(client, auth_headers):
     response = client.get("/api/auth/me", headers=auth_headers)
     assert response.status_code == 200
     assert response.get_json()["username"] == "tester"
+
+
+@pytest.mark.parametrize("role", ["admin", "invalid-role"])
+def test_registration_ignores_payload_role(client, app, role):
+    response = client.post(
+        "/api/auth/register",
+        json={
+            "username": "newstaff",
+            "email": "newstaff@example.com",
+            "password": "password123",
+            "role": role,
+        },
+    )
+    assert response.status_code == 201
+    assert response.get_json()["role"] == "staff"
+    with app.app_context():
+        assert user_repo.get_by_username("newstaff").role == "staff"
+    login = client.post(
+        "/api/auth/login", json={"username": "newstaff", "password": "password123"}
+    )
+    assert login.get_json()["user"]["role"] == "staff"
