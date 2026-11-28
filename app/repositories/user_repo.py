@@ -28,15 +28,6 @@ def get_by_email(email):
     return User.from_row(row)
 
 
-def get_user_by_credentials(username, password_hash):
-    """Return the user matching both username and password hash, if any."""
-    row = get_db().execute(
-        "SELECT * FROM users WHERE username = ? AND password_hash = ?",
-        (username, password_hash),
-    ).fetchone()
-    return User.from_row(row)
-
-
 def list_users():
     rows = get_db().execute("SELECT * FROM users ORDER BY id").fetchall()
     return [User.from_row(row) for row in rows]

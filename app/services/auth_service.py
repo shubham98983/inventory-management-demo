@@ -7,6 +7,8 @@ from flask import current_app
 from app.repositories import user_repo
 from app.utils import security
 
+_DUMMY_PASSWORD_HASH = security.hash_password("inventory-dummy-password")
+
 
 def register_user(username, email, password, role="staff"):
     if user_repo.get_by_username(username):
@@ -19,8 +21,12 @@ def register_user(username, email, password, role="staff"):
 
 def authenticate(username, password):
     """Return the matching user, or None when the credentials are wrong."""
-    password_hash = security.hash_password(password)
-    return user_repo.get_user_by_credentials(username, password_hash)
+    user = user_repo.get_by_username(username)
+    password_hash = user.password_hash if user is not None else _DUMMY_PASSWORD_HASH
+    password_matches = security.verify_password(password, password_hash)
+    if user is None or not password_matches:
+        return None
+    return user
 
 
 def generate_token(user):

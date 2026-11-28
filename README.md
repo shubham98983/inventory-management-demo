@@ -26,6 +26,10 @@ python run.py                   # start the server on port 5000
 The seed script creates an `admin` user. Log in with `POST /api/auth/login`
 and send the returned token as `Authorization: Bearer <token>`.
 
+Passwords now use salted Werkzeug hashes. Existing databases created before this
+change must be recreated and re-seeded with `python -m scripts.seed_data`;
+legacy password hashes cannot authenticate.
+
 ## Running the tests
 
 ```bash
