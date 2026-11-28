@@ -5,9 +5,12 @@ import json
 import os
 import re
 import subprocess
+from email.message import Message
 from pathlib import Path
 from urllib.error import HTTPError, URLError
 from urllib.parse import parse_qs, urlsplit
+from urllib.request import HTTPSHandler, Request, build_opener
+from urllib.response import addinfourl
 
 import pytest
 
@@ -181,6 +184,18 @@ def test_reviewer_outside_required_list_does_not_satisfy_policy():
     assert decision.missing == ["bob"]
 
 
+def test_stale_outsider_approval_is_not_reported_as_required():
+    decision = decide(reviews=[review("outsider", commit_id=OLD_HEAD), review(), review("bob")])
+    assert decision.state == "success"
+    assert decision.missing == decision.stale == []
+
+
+def test_pending_review_with_null_timestamp_does_not_replace_approval():
+    approval = review()
+    pending = review(state="PENDING", submitted_at=None)
+    assert approval_gate.latest_reviews([pending, approval]) == {"alice": approval}
+
+
 @pytest.mark.parametrize("reviewer", ["alice", "outsider"])
 def test_changes_requested_by_anyone_blocks(reviewer):
     decision = decide(reviews=[review(), review("bob"), review(reviewer, state="CHANGES_REQUESTED", submitted_at="2026-01-02T10:00:00Z")])
@@ -233,9 +248,10 @@ class FakeGithub:
         self.approvers = b"author\nalice\nbob\n"
         self.pr = {
             "labels": [{"name": "ai-generated"}],
-            "head": {"ref": "feature/change", "sha": HEAD},
+            "head": {"ref": "feature/change", "sha": HEAD, "repo": {"full_name": "owner/demo"}},
             "base": {"ref": "main"},
             "user": {"login": "author"},
+            "changed_files": 1,
         }
         self.pages = {
             "reviews": [[review(), review("bob")]],
@@ -357,6 +373,7 @@ def test_pagination_reads_later_reviews_commits_and_files(github):
         [{"filename": "app/service.py"} for _ in range(100)],
         [{"filename": ".github/APPROVERS"}],
     ]
+    github.pr["changed_files"] = 101
     assert run_gate() == 0
     assert json.loads(github.posts[0].data)["state"] == "failure"
     for endpoint in ("reviews", "commits", "files"):
@@ -443,6 +460,112 @@ def test_missing_token_exits_one_without_network(github, monkeypatch, capsys):
     assert "GITHUB_TOKEN" in capsys.readouterr().err
 
 
+@pytest.mark.parametrize(
+    ("path", "value"),
+    [
+        (("labels",), "ai-generated"),
+        (("labels",), [{"name": None}]),
+        (("head", "sha"), "bad-sha"),
+        (("head", "ref"), ""),
+        (("base", "ref"), None),
+        (("user", "login"), ["author"]),
+    ],
+)
+def test_malformed_pr_metadata_fails_closed(github, capsys, path, value):
+    destination = github.pr
+    for key in path[:-1]:
+        destination = destination[key]
+    destination[path[-1]] = value
+    assert run_gate() == 1
+    assert github.posts == []
+    assert_token_absent(capsys.readouterr())
+
+
+@pytest.mark.parametrize("missing_field", ["repo", "changed_files"])
+def test_missing_fork_or_file_count_metadata_fails_closed(github, capsys, missing_field):
+    if missing_field == "repo":
+        del github.pr["head"]["repo"]
+    else:
+        del github.pr["changed_files"]
+    assert run_gate() == 1
+    assert github.posts == []
+    assert_token_absent(capsys.readouterr())
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("state", "UNEXPECTED"),
+        ("submitted_at", "yesterday"),
+        ("submitted_at", "2026-01-01T10:00:00"),
+        ("submitted_at", None),
+        ("commit_id", "bad-sha"),
+    ],
+)
+def test_malformed_review_fields_fail_closed(github, capsys, field, value):
+    invalid = review()
+    invalid[field] = value
+    github.pages["reviews"] = [[invalid]]
+    assert run_gate() == 1
+    assert github.posts == []
+    assert_token_absent(capsys.readouterr())
+
+
+def test_pending_review_with_null_timestamp_is_accepted_by_http_layer(github):
+    github.pages["reviews"][0].append(review(state="PENDING", submitted_at=None))
+    assert run_gate() == 0
+    assert json.loads(github.posts[0].data)["state"] == "success"
+
+
+def test_fork_pr_is_rejected_before_posting(github, capsys):
+    github.pr["head"]["repo"] = {"full_name": "outsider/demo"}
+    assert run_gate() == 1
+    assert github.posts == []
+    captured = capsys.readouterr()
+    assert "fork" in captured.err.lower()
+    assert_token_absent(captured)
+
+
+def test_incomplete_changed_file_list_fails_closed(github, capsys):
+    github.pr["changed_files"] = 2
+    assert run_gate() == 1
+    assert github.posts == []
+    assert "file" in capsys.readouterr().err.lower()
+
+
+def test_rename_away_from_governance_is_still_protected(github):
+    github.pages["files"] = [[{
+        "filename": "docs/old-approvers.txt",
+        "previous_filename": ".github/APPROVERS",
+        "status": "renamed",
+    }]]
+    assert run_gate() == 0
+    payload = json.loads(github.posts[0].data)
+    assert payload["state"] == "failure"
+    assert payload["description"] == "AI PRs may not change governance files; open a human-written PR"
+
+
+def test_no_redirect_handler_never_forwards_token_to_another_host():
+    requests = []
+
+    class LocalHTTPS(HTTPSHandler):
+        def https_open(self, request):
+            requests.append(request)
+            headers = Message()
+            headers["Location"] = "https://attacker.invalid/collect-token"
+            response = addinfourl(io.BytesIO(b""), headers, request.full_url, code=302)
+            response.msg = "Found"
+            return response
+
+    opener = build_opener(LocalHTTPS(), approval_gate.NoRedirect())
+    request = Request("https://api.github.com/repos/owner/demo", headers={"Authorization": f"Bearer {TOKEN}"})
+    with pytest.raises(HTTPError) as error:
+        opener.open(request)
+    assert error.value.code == 302
+    assert len(requests) == 1
+    assert requests[0].full_url == "https://api.github.com/repos/owner/demo"
+
+
 @pytest.mark.parametrize("repo", ["https://attacker.invalid/repo", "owner/repo/extra", "owner/../repo"])
 def test_invalid_repository_does_not_send_token(github, capsys, repo):
     assert approval_gate.main(["--repo", repo, "--pr", "7"]) == 1
@@ -457,7 +580,7 @@ def test_workflow_uses_only_trusted_base_script_and_required_permissions():
     assert "pull_request_review:" in text
     for event in ("opened", "reopened", "synchronize", "labeled", "unlabeled", "ready_for_review", "edited", "submitted", "dismissed"):
         assert event in text
-    assert "uses:" not in text
+    assert not re.search(r"^\s*(?:-\s*)?uses\s*:", text, re.MULTILINE)
     assert "actions/checkout" not in text
     assert re.search(r"permissions:\s*\n(?:[ \t]+.*\n)*?[ \t]+statuses:\s*write", text)
     assert "contents: read" in text

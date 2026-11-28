@@ -1,0 +1,40 @@
+name: Approval gate
+
+on:
+  pull_request_target:
+    types: [opened, reopened, synchronize, labeled, unlabeled, ready_for_review, edited]
+  pull_request_review:
+    types: [submitted, dismissed]
+
+concurrency:
+  group: approval-gate-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+  pull-requests: read
+  statuses: write
+
+jobs:
+  approval-gate:
+    name: Approval gate runner
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GITHUB_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      PR_NUMBER: ${{ github.event.pull_request.number }}
+      BASE_REF: ${{ github.event.pull_request.base.ref }}
+    steps:
+      - name: Download the gate from the base branch
+        shell: bash
+        run: |
+          set -euo pipefail
+          gh api -X GET -H 'Accept: application/vnd.github.raw+json' \
+            "repos/$GH_REPO/contents/scripts/approval_gate.py" \
+            -f "ref=$BASE_REF" > "$RUNNER_TEMP/approval_gate.py"
+      - name: Publish the team approval status
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 "$RUNNER_TEMP/approval_gate.py" --repo "$GH_REPO" --pr "$PR_NUMBER"
